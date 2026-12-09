@@ -8,6 +8,8 @@ on:
         required: true
         default: "1.0.0"
   push:
+    branches:
+      - "main"
     tags:
       - "v*"
 
@@ -44,8 +46,10 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG="v$INPUT_VERSION"
-          else
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$REF_NAME"
+          else
+            TAG="v2.0.0"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
