@@ -13,9 +13,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,14 +33,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,16 +52,91 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.toOffset
+import androidx.compose.ui.unit.toIntSize
+import androidx.compose.ui.unit.toIntRect
+import androidx.compose.ui.unit.toRect
+import androidx.compose.ui.unit.toDp
+import androidx.compose.ui.unit.toPx
+import androidx.compose.ui.unit.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.isUnspecified
+import androidx.compose.ui.unit.takeOrElse
+import androidx.compose.ui.unit.width
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.max
+import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.coerceIn
+import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.coerceAtMost
+import androidx.compose.ui.unit.roundToPx
+import androidx.compose.ui.unit.toIntSize
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.unit.toOffset
+import androidx.compose.ui.unit.toRect
+import androidx.compose.ui.unit.toIntRect
+import androidx.compose.ui.unit.toDp
+import androidx.compose.ui.unit.toSp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.roundToInt
+import androidx.compose.ui.unit.toPx
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.isUnspecified
+import androidx.compose.ui.unit.takeOrElse
+import androidx.compose.ui.unit.Unspecified
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.value
+import androidx.compose.ui.unit.type
+import androidx.compose.ui.unit.times
+import androidx.compose.ui.unit.div
+import androidx.compose.ui.unit.plus
+import androidx.compose.ui.unit.minus
+import androidx.compose.ui.unit.unaryMinus
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.toIntSize
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.unit.toOffset
+import androidx.compose.ui.unit.toRect
+import androidx.compose.ui.unit.toIntRect
+import androidx.compose.ui.unit.toDp
+import androidx.compose.ui.unit.toSp
+import androidx.compose.ui.unit.toPx
+import androidx.compose.ui.unit.roundToPx
+import androidx.compose.ui.unit.roundToInt
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private data class LauncherApp(
     val label: String,
@@ -71,16 +147,24 @@ private data class LauncherApp(
 class MainActivity : ComponentActivity() {
 
     private val appsState = mutableStateOf<List<LauncherApp>>(emptyList())
+    private val appOrder = mutableStateOf<List<String>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        appOrder.value = getSharedPreferences("nexos_settings", MODE_PRIVATE)
+            .getString("app_order", "")
+            .orEmpty()
+            .split("|")
+            .filter { it.isNotBlank() }
+
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
 
         setContent {
             NexosTheme {
                 NexosHome(
                     apps = appsState.value,
-                    onLaunch = ::launchApp
+                    onLaunch = ::launchApp,
+                    onReorder = ::saveAppOrder
                 )
             }
         }
@@ -106,6 +190,8 @@ class MainActivity : ComponentActivity() {
             packageManager.queryIntentActivities(launcherIntent, 0)
         }
 
+        val savedPositions = appOrder.value.withIndex().associate { it.value to it.index }
+
         appsState.value = activities.mapNotNull { resolveInfo ->
             runCatching {
                 val activityInfo = resolveInfo.activityInfo ?: return@mapNotNull null
@@ -117,14 +203,31 @@ class MainActivity : ComponentActivity() {
             }.getOrNull()
         }
             .distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase(Locale.getDefault()) }
+            .sortedWith(
+                compareBy<LauncherApp> { savedPositions[it.packageName] ?: Int.MAX_VALUE }
+                    .thenBy { it.label.lowercase(Locale.getDefault()) }
+            )
+    }
+
+    private fun saveAppOrder(packages: List<String>) {
+        appOrder.value = packages
+        getSharedPreferences("nexos_settings", MODE_PRIVATE)
+            .edit()
+            .putString("app_order", packages.joinToString("|"))
+            .apply()
+
+        val positions = packages.withIndex().associate { it.value to it.index }
+        appsState.value = appsState.value.sortedWith(
+            compareBy<LauncherApp> { positions[it.packageName] ?: Int.MAX_VALUE }
+                .thenBy { it.label.lowercase(Locale.getDefault()) }
+        )
     }
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        val width = 144
-        val bitmap = Bitmap.createBitmap(width, width, Bitmap.Config.ARGB_8888)
+        val size = 144
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, width, width)
+        drawable.setBounds(0, 0, size, size)
         drawable.draw(canvas)
         return bitmap
     }
@@ -159,14 +262,14 @@ private fun NexosTheme(content: @Composable () -> Unit) {
             onSurface = Color(0xFF172033)
         )
     }
-
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable
 private fun NexosHome(
     apps: List<LauncherApp>,
-    onLaunch: (String) -> Unit
+    onLaunch: (String) -> Unit,
+    onReorder: (List<String>) -> Unit
 ) {
     val dark = isSystemInDarkTheme()
     var search by remember { mutableStateOf("") }
@@ -199,9 +302,7 @@ private fun NexosHome(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(wallpaper)
+        modifier = Modifier.fillMaxSize().background(wallpaper)
     ) {
         Column(
             modifier = Modifier
@@ -217,7 +318,6 @@ private fun NexosHome(
                 fontWeight = FontWeight.Light,
                 color = MaterialTheme.colorScheme.onBackground
             )
-
             androidx.compose.material3.Text(
                 text = date,
                 fontSize = 16.sp,
@@ -225,13 +325,11 @@ private fun NexosHome(
             )
 
             Spacer(Modifier.height(26.dp))
-
             SearchField(
                 value = search,
                 onValueChange = { search = it },
                 dark = dark
             )
-
             Spacer(Modifier.height(22.dp))
 
             androidx.compose.material3.Text(
@@ -240,8 +338,16 @@ private fun NexosHome(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
+            if (search.isBlank()) {
+                androidx.compose.material3.Text(
+                    text = "Зажмите и перетащите значок, чтобы изменить порядок",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.58f),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
 
             when {
                 apps.isEmpty() -> {
@@ -264,15 +370,39 @@ private fun NexosHome(
                     }
                 }
                 else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 68.dp),
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    BoxWithConstraints(
+                        modifier = Modifier.weight(1f).fillMaxWidth()
                     ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            AppTile(app = app, onClick = { onLaunch(app.packageName) })
+                        val cellWidth = maxWidth / 4
+                        val cellHeight = 104.dp
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { index, app ->
+                                AppTile(
+                                    app = app,
+                                    dragEnabled = search.isBlank(),
+                                    cellWidth = cellWidth,
+                                    cellHeight = cellHeight,
+                                    onClick = { onLaunch(app.packageName) },
+                                    onMove = { from, to ->
+                                        if (search.isBlank() && from != to &&
+                                            from in apps.indices && to in apps.indices
+                                        ) {
+                                            val reordered = apps.toMutableList()
+                                            val moved = reordered.removeAt(from)
+                                            reordered.add(to.coerceIn(0, reordered.size), moved)
+                                            onReorder(reordered.map { it.packageName })
+                                        }
+                                    },
+                                    index = index,
+                                    itemCount = filteredApps.size
+                                )
+                            }
                         }
                     }
                 }
@@ -349,9 +479,63 @@ private fun SearchField(
 }
 
 @Composable
-private fun AppTile(app: LauncherApp, onClick: () -> Unit) {
+private fun AppTile(
+    app: LauncherApp,
+    dragEnabled: Boolean,
+    cellWidth: Dp,
+    cellHeight: Dp,
+    onClick: () -> Unit,
+    onMove: (Int, Int) -> Unit,
+    index: Int,
+    itemCount: Int
+) {
+    val density = LocalDensity.current
+    var dragOffset by remember(app.packageName) { mutableStateOf(Offset.Zero) }
+    var isDragging by remember(app.packageName) { mutableStateOf(false) }
+    val cellWidthPx = with(density) { cellWidth.toPx() }
+    val cellHeightPx = with(density) { cellHeight.toPx() }
+
     Column(
-        modifier = Modifier.width(72.dp).clickable(onClick = onClick),
+        modifier = Modifier
+            .width(72.dp)
+            .height(cellHeight)
+            .graphicsLayer {
+                translationX = dragOffset.x
+                translationY = dragOffset.y
+                scaleX = if (isDragging) 1.12f else 1f
+                scaleY = if (isDragging) 1.12f else 1f
+                alpha = if (isDragging) 0.82f else 1f
+            }
+            .pointerInput(dragEnabled, index, itemCount, cellWidthPx, cellHeightPx) {
+                if (dragEnabled) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { isDragging = true },
+                        onDragEnd = {
+                            val columnShift = (dragOffset.x / cellWidthPx).roundToInt()
+                            val rowShift = (dragOffset.y / cellHeightPx).roundToInt()
+                            val columns = 4
+                            val startRow = index / columns
+                            val startColumn = index % columns
+                            val targetRow = (startRow + rowShift).coerceAtLeast(0)
+                            val targetColumn = (startColumn + columnShift).coerceIn(0, columns - 1)
+                            val target = (targetRow * columns + targetColumn)
+                                .coerceIn(0, itemCount - 1)
+                            if (target != index) onMove(index, target)
+                            dragOffset = Offset.Zero
+                            isDragging = false
+                        },
+                        onDragCancel = {
+                            dragOffset = Offset.Zero
+                            isDragging = false
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            dragOffset += amount
+                        }
+                    )
+                }
+            }
+            .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Image(
