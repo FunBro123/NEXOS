@@ -1,6 +1,12 @@
 name: Build and publish NEXOS APK
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 1.0.0"
+        required: true
+        default: "1.0.0"
   push:
     tags:
       - "v*"
@@ -29,13 +35,28 @@ jobs:
       - name: Build installable APK
         run: gradle --no-daemon :app:assembleRelease
 
+      - name: Prepare release tag
+        id: release
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="v$INPUT_VERSION"
+          else
+            TAG="$REF_NAME"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk NEXOS.apk
 
       - name: Publish APK only to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" NEXOS.apk \
-            --title "NEXOS ${GITHUB_REF_NAME}" \
-            --notes "NEXOS Android Launcher build ${GITHUB_REF_NAME}."
+          gh release create "$RELEASE_TAG" NEXOS.apk \
+            --title "NEXOS $RELEASE_TAG" \
+            --notes "NEXOS Android Launcher build $RELEASE_TAG."
