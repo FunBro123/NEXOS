@@ -1,0 +1,414 @@
+package ru.nexos.launcher
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.delay
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private data class LauncherApp(
+    val label: String,
+    val packageName: String,
+    val icon: Bitmap
+)
+
+class MainActivity : ComponentActivity() {
+
+    private val appsState = mutableStateOf<List<LauncherApp>>(emptyList())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        setContent {
+            NexosTheme {
+                NexosHome(
+                    apps = appsState.value,
+                    onLaunch = ::launchApp
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        loadApps()
+    }
+
+    private fun loadApps() {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+
+        val activities = if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.queryIntentActivities(
+                launcherIntent,
+                PackageManager.ResolveInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(launcherIntent, 0)
+        }
+
+        appsState.value = activities.mapNotNull { resolveInfo ->
+            runCatching {
+                val activityInfo = resolveInfo.activityInfo ?: return@mapNotNull null
+                LauncherApp(
+                    label = resolveInfo.loadLabel(packageManager).toString(),
+                    packageName = activityInfo.packageName,
+                    icon = drawableToBitmap(resolveInfo.loadIcon(packageManager))
+                )
+            }.getOrNull()
+        }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase(Locale.getDefault()) }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        val width = 144
+        val bitmap = Bitmap.createBitmap(width, width, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, width, width)
+        drawable.draw(canvas)
+        return bitmap
+    }
+
+    private fun launchApp(packageName: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        if (launchIntent != null) {
+            runCatching { startActivity(launchIntent) }
+        }
+    }
+}
+
+@Composable
+private fun NexosTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = Color(0xFFC7CEFF),
+            secondary = Color(0xFFB7C7FF),
+            background = Color(0xFF080B14),
+            surface = Color(0xFF202638),
+            onBackground = Color.White,
+            onSurface = Color.White
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(0xFF5268B8),
+            secondary = Color(0xFF7385C6),
+            background = Color(0xFFEAF0FC),
+            surface = Color.White,
+            onBackground = Color(0xFF172033),
+            onSurface = Color(0xFF172033)
+        )
+    }
+
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+@Composable
+private fun NexosHome(
+    apps: List<LauncherApp>,
+    onLaunch: (String) -> Unit
+) {
+    val dark = isSystemInDarkTheme()
+    var search by remember { mutableStateOf("") }
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = LocalDateTime.now()
+            delay(1000)
+        }
+    }
+
+    val time = now.format(DateTimeFormatter.ofPattern("HH:mm"))
+    val date = now.format(
+        DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())
+    ).replaceFirstChar { it.titlecase(Locale.getDefault()) }
+
+    val filteredApps = apps.filter {
+        it.label.contains(search.trim(), ignoreCase = true)
+    }
+
+    val wallpaper = if (dark) {
+        Brush.verticalGradient(
+            listOf(Color(0xFF24365D), Color(0xFF111B32), Color(0xFF080B14))
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color(0xFFD8E6FF), Color(0xFFEAF0FC), Color(0xFFF7F8FC))
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(wallpaper)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(Modifier.height(18.dp))
+
+            androidx.compose.material3.Text(
+                text = time,
+                fontSize = 66.sp,
+                fontWeight = FontWeight.Light,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            androidx.compose.material3.Text(
+                text = date,
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f)
+            )
+
+            Spacer(Modifier.height(26.dp))
+
+            SearchField(
+                value = search,
+                onValueChange = { search = it },
+                dark = dark
+            )
+
+            Spacer(Modifier.height(22.dp))
+
+            androidx.compose.material3.Text(
+                text = if (search.isBlank()) "Приложения" else "Результаты",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            when {
+                apps.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+                filteredApps.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.material3.Text(
+                            "Ничего не найдено",
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 68.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        items(filteredApps, key = { it.packageName }) { app ->
+                            AppTile(app = app, onClick = { onLaunch(app.packageName) })
+                        }
+                    }
+                }
+            }
+
+            if (search.isBlank()) {
+                GlassDock(
+                    apps = apps.take(4),
+                    dark = dark,
+                    onLaunch = onLaunch
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    dark: Boolean
+) {
+    val glass = if (dark) Color.White.copy(alpha = 0.13f)
+    else Color.White.copy(alpha = 0.58f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(glass)
+            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        androidx.compose.material3.Text(
+            text = "⌕",
+            fontSize = 26.sp,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+        )
+        Spacer(Modifier.width(10.dp))
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onBackground
+            ),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) {
+                        androidx.compose.material3.Text(
+                            "Поиск приложений",
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f)
+                        )
+                    }
+                    inner()
+                }
+            }
+        )
+        if (value.isNotEmpty()) {
+            androidx.compose.material3.Text(
+                text = "×",
+                fontSize = 23.sp,
+                modifier = Modifier.clickable { onValueChange("") },
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppTile(app: LauncherApp, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier.width(72.dp).clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Image(
+            bitmap = app.icon.asImageBitmap(),
+            contentDescription = app.label,
+            modifier = Modifier.size(56.dp)
+        )
+        Spacer(Modifier.height(5.dp))
+        androidx.compose.material3.Text(
+            text = app.label,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun GlassDock(
+    apps: List<LauncherApp>,
+    dark: Boolean,
+    onLaunch: (String) -> Unit
+) {
+    val glass = if (dark) Color.White.copy(alpha = 0.16f)
+    else Color.White.copy(alpha = 0.52f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(82.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(glass)
+            .border(1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(28.dp))
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        apps.forEach { app ->
+            Image(
+                bitmap = app.icon.asImageBitmap(),
+                contentDescription = app.label,
+                modifier = Modifier
+                    .size(49.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable { onLaunch(app.packageName) }
+            )
+        }
+        if (apps.isEmpty()) {
+            androidx.compose.material3.Text(
+                "NEXOS",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
