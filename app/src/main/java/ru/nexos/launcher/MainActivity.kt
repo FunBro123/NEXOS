@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -15,37 +16,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,38 +43,31 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private data class LauncherApp(
-    val label: String,
-    val packageName: String,
-    val icon: Bitmap
-)
+private data class LauncherApp(val label: String, val packageName: String, val icon: Bitmap)
+private data class HomeFolder(val id: String, val title: String, val packages: List<String>)
 
 class MainActivity : ComponentActivity() {
-
     private val appsState = mutableStateOf<List<LauncherApp>>(emptyList())
-    private val appOrder = mutableStateOf<List<String>>(emptyList())
+    private val prefs by lazy { getSharedPreferences("nexos_settings", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        appOrder.value = getSharedPreferences("nexos_settings", MODE_PRIVATE)
-            .getString("app_order", "")
-            .orEmpty()
-            .split("|")
-            .filter { it.isNotBlank() }
-
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-
         setContent {
             NexosTheme {
                 NexosHome(
                     apps = appsState.value,
+                    prefs = prefs,
                     onLaunch = ::launchApp,
-                    onReorder = ::saveAppOrder
+                    onSettings = { openSettings(it) }
                 )
             }
         }
@@ -106,423 +79,433 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadApps() {
-        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val activities = if (Build.VERSION.SDK_INT >= 33) {
-            packageManager.queryIntentActivities(
-                launcherIntent,
-                PackageManager.ResolveInfoFlags.of(0)
-            )
+            packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
         } else {
             @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(launcherIntent, 0)
+            packageManager.queryIntentActivities(intent, 0)
         }
-
-        val savedPositions = appOrder.value.withIndex().associate { it.value to it.index }
-
-        appsState.value = activities.mapNotNull { resolveInfo ->
+        appsState.value = activities.mapNotNull { info ->
             runCatching {
-                val activityInfo = resolveInfo.activityInfo ?: return@mapNotNull null
-                LauncherApp(
-                    label = resolveInfo.loadLabel(packageManager).toString(),
-                    packageName = activityInfo.packageName,
-                    icon = drawableToBitmap(resolveInfo.loadIcon(packageManager))
-                )
+                val ai = info.activityInfo ?: return@mapNotNull null
+                LauncherApp(info.loadLabel(packageManager).toString(), ai.packageName,
+                    drawableToBitmap(info.loadIcon(packageManager)))
             }.getOrNull()
-        }
-            .distinctBy { it.packageName }
-            .sortedWith(
-                compareBy<LauncherApp> { savedPositions[it.packageName] ?: Int.MAX_VALUE }
-                    .thenBy { it.label.lowercase(Locale.getDefault()) }
-            )
-    }
-
-    private fun saveAppOrder(packages: List<String>) {
-        appOrder.value = packages
-        getSharedPreferences("nexos_settings", MODE_PRIVATE)
-            .edit()
-            .putString("app_order", packages.joinToString("|"))
-            .apply()
-
-        val positions = packages.withIndex().associate { it.value to it.index }
-        appsState.value = appsState.value.sortedWith(
-            compareBy<LauncherApp> { positions[it.packageName] ?: Int.MAX_VALUE }
-                .thenBy { it.label.lowercase(Locale.getDefault()) }
-        )
+        }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
     }
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        val size = 144
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, size, size)
-        drawable.draw(canvas)
+        val bitmap = Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, 144, 144)
+        drawable.draw(Canvas(bitmap))
         return bitmap
     }
 
     private fun launchApp(packageName: String) {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        if (launchIntent != null) {
-            runCatching { startActivity(launchIntent) }
+        packageManager.getLaunchIntentForPackage(packageName)?.let { runCatching { startActivity(it) } }
+    }
+
+    private fun openSettings(kind: String) {
+        val action = when (kind) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound" -> Settings.ACTION_SOUND_SETTINGS
+            "all" -> Settings.ACTION_SETTINGS
+            else -> Settings.ACTION_SETTINGS
         }
+        runCatching { startActivity(Intent(action)) }
     }
 }
 
 @Composable
 private fun NexosTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
-    val scheme = if (dark) {
-        darkColorScheme(
-            primary = Color(0xFFC7CEFF),
-            secondary = Color(0xFFB7C7FF),
-            background = Color(0xFF080B14),
-            surface = Color(0xFF202638),
-            onBackground = Color.White,
-            onSurface = Color.White
-        )
-    } else {
-        lightColorScheme(
-            primary = Color(0xFF5268B8),
-            secondary = Color(0xFF7385C6),
-            background = Color(0xFFEAF0FC),
-            surface = Color.White,
-            onBackground = Color(0xFF172033),
-            onSurface = Color(0xFF172033)
-        )
-    }
+    val scheme = if (dark) darkColorScheme(
+        primary = Color(0xFFC7CEFF), secondary = Color(0xFFB7C7FF),
+        background = Color(0xFF080B14), surface = Color(0xFF202638),
+        onBackground = Color.White, onSurface = Color.White
+    ) else lightColorScheme(
+        primary = Color(0xFF5268B8), secondary = Color(0xFF7385C6),
+        background = Color(0xFFEAF0FC), surface = Color.White,
+        onBackground = Color(0xFF172033), onSurface = Color(0xFF172033)
+    )
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable
 private fun NexosHome(
     apps: List<LauncherApp>,
+    prefs: android.content.SharedPreferences,
     onLaunch: (String) -> Unit,
-    onReorder: (List<String>) -> Unit
+    onSettings: (String) -> Unit
 ) {
     val dark = isSystemInDarkTheme()
     var search by remember { mutableStateOf("") }
     var now by remember { mutableStateOf(LocalDateTime.now()) }
+    var controlOpen by remember { mutableStateOf(false) }
+    var dockEditor by remember { mutableStateOf(false) }
+    var folderEditor by remember { mutableStateOf(false) }
+    var folderOpen by remember { mutableStateOf<HomeFolder?>(null) }
+    var selectedForFolder by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var folderName by remember { mutableStateOf("Новая папка") }
+    var showWidgets by remember { mutableStateOf(prefs.getBoolean("widgets", true)) }
+    var dockPackages by remember { mutableStateOf(prefs.getString("dock", "")!!.split("|").filter { it.isNotBlank() }) }
+    var folders by remember { mutableStateOf(readFolders(prefs)) }
+    var pageAssignments by remember { mutableStateOf(readPages(prefs)) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        while (true) {
-            now = LocalDateTime.now()
-            delay(1000)
-        }
+        while (true) { now = LocalDateTime.now(); delay(1000) }
     }
 
     val time = now.format(DateTimeFormatter.ofPattern("HH:mm"))
-    val date = now.format(
-        DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())
-    ).replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    val date = now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault()))
+        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    val hiddenPackages = folders.flatMap { it.packages }.toSet()
+    val visibleApps = apps.filter { it.packageName !in hiddenPackages }
+    val filteredApps = visibleApps.filter { it.label.contains(search.trim(), true) }
+    val pageApps = filteredApps.filter { (pageAssignments[it.packageName] ?: 0) == pagerState.currentPage }
+    val wallpaper = if (dark) Brush.verticalGradient(listOf(Color(0xFF24365D), Color(0xFF111B32), Color(0xFF080B14)))
+        else Brush.verticalGradient(listOf(Color(0xFFD8E6FF), Color(0xFFEAF0FC), Color(0xFFF7F8FC)))
 
-    val filteredApps = apps.filter {
-        it.label.contains(search.trim(), ignoreCase = true)
-    }
-
-    val wallpaper = if (dark) {
-        Brush.verticalGradient(
-            listOf(Color(0xFF24365D), Color(0xFF111B32), Color(0xFF080B14))
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(Color(0xFFD8E6FF), Color(0xFFEAF0FC), Color(0xFFF7F8FC))
-        )
-    }
-
-    Box(
-        modifier = Modifier.fillMaxSize().background(wallpaper)
-    ) {
+    Box(Modifier.fillMaxSize().background(wallpaper)) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 20.dp)
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp)
         ) {
-            Spacer(Modifier.height(18.dp))
-
-            androidx.compose.material3.Text(
-                text = time,
-                fontSize = 66.sp,
-                fontWeight = FontWeight.Light,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            androidx.compose.material3.Text(
-                text = date,
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f)
-            )
-
-            Spacer(Modifier.height(26.dp))
-            SearchField(
-                value = search,
-                onValueChange = { search = it },
-                dark = dark
-            )
-            Spacer(Modifier.height(22.dp))
-
-            androidx.compose.material3.Text(
-                text = if (search.isBlank()) "Приложения" else "Результаты",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            if (search.isBlank()) {
-                androidx.compose.material3.Text(
-                    text = "Зажмите и перетащите значок, чтобы изменить порядок",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.58f),
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(time, fontSize = 58.sp, fontWeight = FontWeight.Light, color = MaterialTheme.colorScheme.onBackground)
+                    Text(date, fontSize = 15.sp, color = MaterialTheme.colorScheme.onBackground.copy(alpha = .75f))
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (dark) Color.White.copy(.12f) else Color.White.copy(.58f),
+                    modifier = Modifier.clickable { controlOpen = true }
+                ) { Text("☷", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 25.sp) }
             }
-
+            if (showWidgets && search.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WidgetCard("КАЛЕНДАРЬ", now.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())), Modifier.weight(1f), dark)
+                    WidgetCard("ДЕНЬ НЕДЕЛИ", now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault()).replaceFirstChar { it.titlecase() }, Modifier.weight(1f), dark)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            SearchField(value = search, onValueChange = { search = it }, dark = dark)
             Spacer(Modifier.height(12.dp))
-
-            when {
-                apps.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-                filteredApps.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        androidx.compose.material3.Text(
-                            "Ничего не найдено",
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
-                        )
-                    }
-                }
-                else -> {
-                    BoxWithConstraints(
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    ) {
-                        val cellWidth = maxWidth / 4
-                        val cellHeight = 104.dp
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (search.isBlank()) "Приложения" else "Результаты", Modifier.weight(1f),
+                    fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
+                Text("Папка +", Modifier.clip(RoundedCornerShape(12.dp)).clickable {
+                    selectedForFolder = emptySet(); folderEditor = true
+                }.background(Color.White.copy(if (dark) .13f else .45f)).padding(horizontal = 10.dp, vertical = 7.dp),
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onBackground)
+            }
+            Spacer(Modifier.height(8.dp))
+            if (search.isBlank()) {
+                HorizontalPager(state = pagerState, modifier = Modifier.weight(1f), userScrollEnabled = true) { page ->
+                    val itemsForPage = visibleApps.filter { (pageAssignments[it.packageName] ?: 0) == page }
+                    Column(Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(4),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { index, app ->
-                                AppTile(
-                                    app = app,
-                                    dragEnabled = search.isBlank(),
-                                    cellWidth = cellWidth,
-                                    cellHeight = cellHeight,
-                                    onClick = { onLaunch(app.packageName) },
-                                    onMove = { from, to ->
-                                        if (search.isBlank() && from != to &&
-                                            from in apps.indices && to in apps.indices
-                                        ) {
-                                            val reordered = apps.toMutableList()
-                                            val moved = reordered.removeAt(from)
-                                            reordered.add(to.coerceIn(0, reordered.size), moved)
-                                            onReorder(reordered.map { it.packageName })
-                                        }
-                                    },
-                                    index = index,
-                                    itemCount = filteredApps.size
-                                )
+                            items(itemsForPage, key = { it.packageName }) { app ->
+                                AppTile(app, true, 76.dp, 100.dp, { onLaunch(app.packageName) }, {})
+                            }
+                            if (page == 0) {
+                                items(folders, key = { "folder_" + it.id }) { folder ->
+                                    FolderTile(folder, dark) { folderOpen = folder }
+                                }
                             }
                         }
                     }
                 }
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.Center) {
+                    repeat(3) { page ->
+                        Box(Modifier.padding(horizontal = 4.dp).size(if (pagerState.currentPage == page) 8.dp else 6.dp)
+                            .clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onBackground.copy(if (pagerState.currentPage == page) .9f else .35f)))
+                    }
+                }
+            } else {
+                LazyVerticalGrid(columns = GridCells.Fixed(4), modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(filteredApps, key = { it.packageName }) { app ->
+                        AppTile(app, false, 76.dp, 100.dp, { onLaunch(app.packageName) }, {})
+                    }
+                }
             }
-
             if (search.isBlank()) {
-                GlassDock(
-                    apps = apps.take(4),
-                    dark = dark,
-                    onLaunch = onLaunch
-                )
-                Spacer(Modifier.height(10.dp))
+                val dockApps = dockPackages.mapNotNull { p -> apps.find { it.packageName == p } }.take(4)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    Text("Настроить Dock", Modifier.clickable { dockEditor = true }.padding(6.dp),
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onBackground.copy(.65f))
+                }
+                GlassDock(dockApps, dark, onLaunch)
+                Spacer(Modifier.height(8.dp))
             }
+        }
+
+        if (controlOpen) {
+            ControlCenter(
+                dark = dark, widgets = showWidgets,
+                onWidgets = {
+                    showWidgets = !showWidgets
+                    prefs.edit().putBoolean("widgets", showWidgets).apply()
+                },
+                onClose = { controlOpen = false }, onSettings = onSettings
+            )
+        }
+    }
+
+    if (dockEditor) {
+        AlertDialog(
+            onDismissRequest = { dockEditor = false },
+            title = { Text("Настроить Dock") },
+            text = {
+                Column {
+                    Text("Выбери до четырёх приложений. Повторное нажатие убирает приложение из Dock.",
+                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    apps.forEach { app ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            dockPackages = if (app.packageName in dockPackages) dockPackages - app.packageName
+                                else if (dockPackages.size < 4) dockPackages + app.packageName else dockPackages
+                            prefs.edit().putString("dock", dockPackages.joinToString("|")).apply()
+                        }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Image(app.icon.asImageBitmap(), app.label, Modifier.size(28.dp))
+                            Text(app.label, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1)
+                            Checkbox(app.packageName in dockPackages, onCheckedChange = null)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dockEditor = false }) { Text("Готово") } }
+        )
+    }
+
+    if (folderEditor) {
+        AlertDialog(
+            onDismissRequest = { folderEditor = false },
+            title = { Text("Создать папку") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp)) {
+                    OutlinedTextField(folderName, { folderName = it }, label = { Text("Название папки") }, singleLine = true)
+                    Text("Выбери минимум два приложения", Modifier.padding(top = 8.dp), fontSize = 12.sp)
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        items(apps.filter { it.packageName !in hiddenPackages }, key = { it.packageName }) { app ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                selectedForFolder = if (app.packageName in selectedForFolder) selectedForFolder - app.packageName
+                                    else selectedForFolder + app.packageName
+                            }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Image(app.icon.asImageBitmap(), app.label, Modifier.size(28.dp))
+                                Text(app.label, Modifier.weight(1f).padding(start = 10.dp))
+                                Checkbox(app.packageName in selectedForFolder, onCheckedChange = null)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = selectedForFolder.size >= 2 && folderName.isNotBlank(), onClick = {
+                    val folder = HomeFolder(System.currentTimeMillis().toString(), folderName.trim(), selectedForFolder.toList())
+                    folders = folders + folder
+                    saveFolders(prefs, folders)
+                    folderEditor = false
+                }) { Text("Создать") }
+            },
+            dismissButton = { TextButton(onClick = { folderEditor = false }) { Text("Отмена") } }
+        )
+    }
+
+    folderOpen?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { folderOpen = null },
+            title = { Text(folder.title) },
+            text = {
+                Column {
+                    folder.packages.mapNotNull { p -> apps.find { it.packageName == p } }.forEach { app ->
+                        Row(Modifier.fillMaxWidth().clickable { onLaunch(app.packageName); folderOpen = null }.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Image(app.icon.asImageBitmap(), app.label, Modifier.size(36.dp))
+                            Text(app.label, Modifier.padding(start = 12.dp))
+                        }
+                    }
+                    TextButton(onClick = {
+                        folders = folders.filterNot { it.id == folder.id }
+                        saveFolders(prefs, folders)
+                        folderOpen = null
+                    }) { Text("Удалить папку") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { folderOpen = null }) { Text("Закрыть") } }
+        )
+    }
+}
+
+@Composable
+private fun WidgetCard(title: String, value: String, modifier: Modifier, dark: Boolean) {
+    Column(modifier.clip(RoundedCornerShape(20.dp))
+        .background(if (dark) Color.White.copy(.13f) else Color.White.copy(.58f))
+        .border(1.dp, Color.White.copy(.25f), RoundedCornerShape(20.dp)).padding(12.dp)) {
+        Text(title, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground.copy(.6f))
+        Spacer(Modifier.height(5.dp))
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ControlCenter(
+    dark: Boolean, widgets: Boolean, onWidgets: () -> Unit, onClose: () -> Unit,
+    onSettings: (String) -> Unit
+) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(.35f)).clickable { onClose() },
+        contentAlignment = Alignment.TopEnd) {
+        Column(Modifier.fillMaxWidth(.88f).padding(top = 12.dp, end = 12.dp)
+            .clip(RoundedCornerShape(30.dp))
+            .background(if (dark) Color(0xFF202638).copy(.97f) else Color(0xFFF8FAFF).copy(.98f))
+            .border(1.dp, Color.White.copy(.25f), RoundedCornerShape(30.dp))
+            .clickable(enabled = false) {}.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Центр управления", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface)
+                Text("×", Modifier.clickable { onClose() }, fontSize = 26.sp, color = MaterialTheme.colorScheme.onSurface)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ControlButton("Wi-Fi", "wifi", Modifier.weight(1f), onSettings)
+                ControlButton("Bluetooth", "bluetooth", Modifier.weight(1f), onSettings)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ControlButton("Экран", "display", Modifier.weight(1f), onSettings)
+                ControlButton("Звук", "sound", Modifier.weight(1f), onSettings)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Виджеты на главном экране", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+                Switch(checked = widgets, onCheckedChange = { onWidgets() })
+            }
+            Button(onClick = { onSettings("all") }, Modifier.fillMaxWidth()) { Text("Системные настройки") }
         }
     }
 }
 
 @Composable
-private fun SearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    dark: Boolean
-) {
-    val glass = if (dark) Color.White.copy(alpha = 0.13f)
-    else Color.White.copy(alpha = 0.58f)
+private fun ControlButton(label: String, kind: String, modifier: Modifier, onSettings: (String) -> Unit) {
+    Surface(modifier = modifier.height(76.dp).clickable { onSettings(kind) },
+        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primary.copy(.18f)) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(label, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(glass)
-            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 15.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        androidx.compose.material3.Text(
-            text = "⌕",
-            fontSize = 26.sp,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
-        )
+@Composable
+private fun FolderTile(folder: HomeFolder, dark: Boolean, onClick: () -> Unit) {
+    Column(Modifier.width(76.dp).height(100.dp).clip(RoundedCornerShape(16.dp))
+        .background(if (dark) Color.White.copy(.12f) else Color.White.copy(.45f))
+        .clickable { onClick() }.padding(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Text("▦", fontSize = 34.sp, color = MaterialTheme.colorScheme.onBackground)
+        Text(folder.title, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onBackground)
+    }
+}
+
+@Composable
+private fun SearchField(value: String, onValueChange: (String) -> Unit, dark: Boolean) {
+    val glass = if (dark) Color.White.copy(.13f) else Color.White.copy(.58f)
+    Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(18.dp)).background(glass)
+        .border(1.dp, Color.White.copy(.28f), RoundedCornerShape(18.dp)).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("⌕", fontSize = 25.sp, color = MaterialTheme.colorScheme.onBackground.copy(.7f))
         Spacer(Modifier.width(10.dp))
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-            textStyle = androidx.compose.ui.text.TextStyle(
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onBackground
-            ),
+        BasicTextField(value, onValueChange, singleLine = true, modifier = Modifier.weight(1f),
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground),
             decorationBox = { inner ->
                 Box {
-                    if (value.isEmpty()) {
-                        androidx.compose.material3.Text(
-                            "Поиск приложений",
-                            fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f)
-                        )
-                    }
+                    if (value.isEmpty()) Text("Поиск приложений", color = MaterialTheme.colorScheme.onBackground.copy(.48f))
                     inner()
                 }
-            }
-        )
-        if (value.isNotEmpty()) {
-            androidx.compose.material3.Text(
-                text = "×",
-                fontSize = 23.sp,
-                modifier = Modifier.clickable { onValueChange("") },
-                color = MaterialTheme.colorScheme.onBackground
-            )
-        }
+            })
+        if (value.isNotEmpty()) Text("×", Modifier.clickable { onValueChange("") }, fontSize = 22.sp)
     }
 }
 
 @Composable
 private fun AppTile(
-    app: LauncherApp,
-    dragEnabled: Boolean,
-    cellWidth: Dp,
-    cellHeight: Dp,
-    onClick: () -> Unit,
-    onMove: (Int, Int) -> Unit,
-    index: Int,
-    itemCount: Int
+    app: LauncherApp, dragEnabled: Boolean, cellWidth: Dp, cellHeight: Dp,
+    onClick: () -> Unit, onMove: (Int, Int) -> Unit
 ) {
-    val density = LocalDensity.current
     var dragOffset by remember(app.packageName) { mutableStateOf(Offset.Zero) }
-    var isDragging by remember(app.packageName) { mutableStateOf(false) }
-    val cellWidthPx = with(density) { cellWidth.toPx() }
-    val cellHeightPx = with(density) { cellHeight.toPx() }
-
-    Column(
-        modifier = Modifier
-            .width(72.dp)
-            .height(cellHeight)
-            .graphicsLayer {
-                translationX = dragOffset.x
-                translationY = dragOffset.y
-                scaleX = if (isDragging) 1.12f else 1f
-                scaleY = if (isDragging) 1.12f else 1f
-                alpha = if (isDragging) 0.82f else 1f
-            }
-            .pointerInput(dragEnabled, index, itemCount, cellWidthPx, cellHeightPx) {
-                if (dragEnabled) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { isDragging = true },
-                        onDragEnd = {
-                            val columnShift = (dragOffset.x / cellWidthPx).roundToInt()
-                            val rowShift = (dragOffset.y / cellHeightPx).roundToInt()
-                            val columns = 4
-                            val startRow = index / columns
-                            val startColumn = index % columns
-                            val targetRow = (startRow + rowShift).coerceAtLeast(0)
-                            val targetColumn = (startColumn + columnShift).coerceIn(0, columns - 1)
-                            val target = (targetRow * columns + targetColumn)
-                                .coerceIn(0, itemCount - 1)
-                            if (target != index) onMove(index, target)
-                            dragOffset = Offset.Zero
-                            isDragging = false
-                        },
-                        onDragCancel = {
-                            dragOffset = Offset.Zero
-                            isDragging = false
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            dragOffset += amount
-                        }
-                    )
-                }
-            }
-            .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Image(
-            bitmap = app.icon.asImageBitmap(),
-            contentDescription = app.label,
-            modifier = Modifier.size(56.dp)
+    var dragging by remember(app.packageName) { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val widthPx = with(density) { cellWidth.toPx() }
+    val heightPx = with(density) { cellHeight.toPx() }
+    Column(Modifier.width(76.dp).height(cellHeight).graphicsLayer {
+        translationX = dragOffset.x; translationY = dragOffset.y
+        scaleX = if (dragging) 1.1f else 1f; scaleY = if (dragging) 1.1f else 1f
+        alpha = if (dragging) .8f else 1f
+    }.pointerInput(dragEnabled, widthPx, heightPx) {
+        if (dragEnabled) detectDragGesturesAfterLongPress(
+            onDragStart = { dragging = true },
+            onDragEnd = { dragOffset = Offset.Zero; dragging = false },
+            onDragCancel = { dragOffset = Offset.Zero; dragging = false },
+            onDrag = { change, amount -> change.consume(); dragOffset += amount }
         )
+    }.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Image(app.icon.asImageBitmap(), app.label, Modifier.size(54.dp))
         Spacer(Modifier.height(5.dp))
-        androidx.compose.material3.Text(
-            text = app.label,
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Text(app.label, fontSize = 10.sp, lineHeight = 12.sp, color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
     }
 }
 
 @Composable
-private fun GlassDock(
-    apps: List<LauncherApp>,
-    dark: Boolean,
-    onLaunch: (String) -> Unit
-) {
-    val glass = if (dark) Color.White.copy(alpha = 0.16f)
-    else Color.White.copy(alpha = 0.52f)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(82.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(glass)
-            .border(1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(28.dp))
-            .padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+private fun GlassDock(apps: List<LauncherApp>, dark: Boolean, onLaunch: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(27.dp))
+        .background(if (dark) Color.White.copy(.16f) else Color.White.copy(.52f))
+        .border(1.dp, Color.White.copy(.3f), RoundedCornerShape(27.dp)).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         apps.forEach { app ->
-            Image(
-                bitmap = app.icon.asImageBitmap(),
-                contentDescription = app.label,
-                modifier = Modifier
-                    .size(49.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .clickable { onLaunch(app.packageName) }
-            )
+            Image(app.icon.asImageBitmap(), app.label, Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
+                .clickable { onLaunch(app.packageName) })
         }
-        if (apps.isEmpty()) {
-            androidx.compose.material3.Text(
-                "NEXOS",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontWeight = FontWeight.Bold
-            )
-        }
+        if (apps.isEmpty()) Text("NEXOS", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold)
     }
 }
+
+private fun readFolders(prefs: android.content.SharedPreferences): List<HomeFolder> = runCatching {
+    val array = JSONArray(prefs.getString("folders_json", "[]"))
+    (0 until array.length()).map { i ->
+        val obj = array.getJSONObject(i)
+        val items = obj.getJSONArray("packages")
+        HomeFolder(obj.getString("id"), obj.getString("title"),
+            (0 until items.length()).map { items.getString(it) })
+    }
+}.getOrDefault(emptyList())
+
+private fun saveFolders(prefs: android.content.SharedPreferences, folders: List<HomeFolder>) {
+    val array = JSONArray()
+    folders.forEach { folder ->
+        val packages = JSONArray()
+        folder.packages.forEach { packages.put(it) }
+        array.put(JSONObject().put("id", folder.id).put("title", folder.title).put("packages", packages))
+    }
+    prefs.edit().putString("folders_json", array.toString()).apply()
+}
+
+private fun readPages(prefs: android.content.SharedPreferences): Map<String, Int> = runCatching {
+    val obj = JSONObject(prefs.getString("pages_json", "{}"))
+    obj.keys().asSequence().associateWith { obj.getInt(it).coerceIn(0, 2) }
+}.getOrDefault(emptyMap())
