@@ -1,8 +1,8 @@
 package ru.nexos.launcher
 
 import android.content.Intent
-androidx.compose.ui.viewinterop.AndroidView
-androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.activity.result.contract.ActivityResultContracts
 import android.view.ViewGroup
 import android.content.ComponentName
@@ -91,6 +91,10 @@ class MainActivity : ComponentActivity() {
                 NexosHome(
                     apps = appsState.value,
                     prefs = prefs,
+                    widgetHost = appWidgetHost,
+                    widgetIds = widgetIdsState.value,
+                    onAddWidget = ::pickWidget,
+                    onRemoveWidget = ::removeWidget,
                     onLaunch = ::launchApp,
                     onSettings = { openSettings(it) }
                 )
