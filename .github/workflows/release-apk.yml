@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, for example 1.0.0"
-        required: true
-        default: "1.0.0"
+        description: "Release version, for example 2.0.0 (leave empty for an automatic version)"
+        required: false
+        default: ""
   push:
     branches:
       - "main"
@@ -44,14 +44,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
             TAG="v$INPUT_VERSION"
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$REF_NAME"
           else
-            TAG="v2.0.0"
+            TAG="v2.0.$GITHUB_RUN_NUMBER"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Publishing version: $TAG"
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk NEXOS.apk
@@ -61,6 +62,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          gh release create "$RELEASE_TAG" NEXOS.apk \
-            --title "NEXOS $RELEASE_TAG" \
-            --notes "NEXOS Android Launcher build $RELEASE_TAG."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" NEXOS.apk --clobber
+            gh release edit "$RELEASE_TAG" --title "NEXOS $RELEASE_TAG" --notes "NEXOS Android Launcher build $RELEASE_TAG."
+          else
+            gh release create "$RELEASE_TAG" NEXOS.apk \
+              --title "NEXOS $RELEASE_TAG" \
+              --notes "NEXOS Android Launcher build $RELEASE_TAG."
+          fi
