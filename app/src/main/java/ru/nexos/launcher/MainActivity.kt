@@ -146,6 +146,9 @@ private fun NexosHome(
     var search by remember { mutableStateOf("") }
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     var controlOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var wallpaperIndex by remember { mutableIntStateOf(prefs.getInt("wallpaper", 0)) }
+    var pageEditor by remember { mutableStateOf(false) }
     var dockEditor by remember { mutableStateOf(false) }
     var folderEditor by remember { mutableStateOf(false) }
     var folderOpen by remember { mutableStateOf<HomeFolder?>(null) }
@@ -171,8 +174,13 @@ private fun NexosHome(
     val visibleApps = apps.filter { it.packageName !in hiddenPackages }.sortedWith(compareBy<LauncherApp> { orderMap[it.packageName] ?: Int.MAX_VALUE }.thenBy { it.label.lowercase() })
     val filteredApps = visibleApps.filter { it.label.contains(search.trim(), true) }
     val pageApps = filteredApps.filter { (pageAssignments[it.packageName] ?: 0) == pagerState.currentPage }
-    val wallpaper = if (dark) Brush.verticalGradient(listOf(Color(0xFF24365D), Color(0xFF111B32), Color(0xFF080B14)))
-        else Brush.verticalGradient(listOf(Color(0xFFD8E6FF), Color(0xFFEAF0FC), Color(0xFFF7F8FC)))
+    val wallpaperColors = when (wallpaperIndex) {
+        1 -> if (dark) listOf(Color(0xFF38245D), Color(0xFF17112F), Color(0xFF090713)) else listOf(Color(0xFFE8D9FF), Color(0xFFF2EAFE), Color(0xFFFBF8FF))
+        2 -> if (dark) listOf(Color(0xFF164B4B), Color(0xFF102C35), Color(0xFF07151D)) else listOf(Color(0xFFD4F5EB), Color(0xFFE8F8F3), Color(0xFFF7FFFC))
+        3 -> if (dark) listOf(Color(0xFF59302A), Color(0xFF301C25), Color(0xFF120D17)) else listOf(Color(0xFFFFE0D5), Color(0xFFFFF0E9), Color(0xFFFFFAF7))
+        else -> if (dark) listOf(Color(0xFF24365D), Color(0xFF111B32), Color(0xFF080B14)) else listOf(Color(0xFFD8E6FF), Color(0xFFEAF0FC), Color(0xFFF7F8FC))
+    }
+    val wallpaper = Brush.verticalGradient(wallpaperColors)
 
     Box(Modifier.fillMaxSize().background(wallpaper)) {
         Column(
@@ -278,6 +286,71 @@ private fun NexosHome(
                 onClose = { controlOpen = false }, onSettings = onSettings
             )
         }
+    }
+
+
+    if (settingsOpen) {
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("Настройки NEXOS") },
+            text = {
+                Column(Modifier.heightIn(max = 440.dp)) {
+                    Text("Обои", fontWeight = FontWeight.SemiBold)
+                    listOf("Океан", "Фиолетовый", "Мята", "Закат").forEachIndexed { index, name ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            wallpaperIndex = index
+                            prefs.edit().putInt("wallpaper", index).apply()
+                        }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = wallpaperIndex == index, onClick = {
+                                wallpaperIndex = index
+                                prefs.edit().putInt("wallpaper", index).apply()
+                            })
+                            Text(name)
+                        }
+                    }
+                    Divider()
+                    TextButton(onClick = { settingsOpen = false; pageEditor = true }) {
+                        Text("Распределить приложения по страницам")
+                    }
+                    TextButton(onClick = { settingsOpen = false; dockEditor = true }) {
+                        Text("Настроить Dock")
+                    }
+                    TextButton(onClick = { showWidgets = !showWidgets; prefs.edit().putBoolean("widgets", showWidgets).apply() }) {
+                        Text(if (showWidgets) "Скрыть карточки главного экрана" else "Показать карточки главного экрана")
+                    }
+                    TextButton(onClick = { settingsOpen = false; onSettings("all") }) {
+                        Text("Открыть настройки Android")
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Готово") } }
+        )
+    }
+
+    if (pageEditor) {
+        AlertDialog(
+            onDismissRequest = { pageEditor = false },
+            title = { Text("Страницы приложений") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                    items(apps.filter { it.packageName !in hiddenPackages }, key = { it.packageName }) { app ->
+                        val currentPage = (pageAssignments[app.packageName] ?: 0) + 1
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Image(app.icon.asImageBitmap(), app.label, Modifier.size(30.dp))
+                            Text(app.label, Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = {
+                                val next = currentPage % 3
+                                pageAssignments = pageAssignments + (app.packageName to next)
+                                val obj = JSONObject()
+                                pageAssignments.forEach { (pkg, page) -> obj.put(pkg, page) }
+                                prefs.edit().putString("pages_json", obj.toString()).apply()
+                            }) { Text("Стр. $currentPage") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pageEditor = false }) { Text("Готово") } }
+        )
     }
 
     if (dockEditor) {
