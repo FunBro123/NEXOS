@@ -154,6 +154,7 @@ private fun NexosHome(
     var dockPackages by remember { mutableStateOf(prefs.getString("dock", "")!!.split("|").filter { it.isNotBlank() }) }
     var folders by remember { mutableStateOf(readFolders(prefs)) }
     var pageAssignments by remember { mutableStateOf(readPages(prefs)) }
+    var appOrder by remember { mutableStateOf(prefs.getString("app_order", "")!!.split("|").filter { it.isNotBlank() }) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
     val scope = rememberCoroutineScope()
 
@@ -165,7 +166,8 @@ private fun NexosHome(
     val date = now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault()))
         .replaceFirstChar { it.titlecase(Locale.getDefault()) }
     val hiddenPackages = folders.flatMap { it.packages }.toSet()
-    val visibleApps = apps.filter { it.packageName !in hiddenPackages }
+    val orderMap = appOrder.withIndex().associate { it.value to it.index }
+    val visibleApps = apps.filter { it.packageName !in hiddenPackages }.sortedWith(compareBy<LauncherApp> { orderMap[it.packageName] ?: Int.MAX_VALUE }.thenBy { it.label.lowercase() })
     val filteredApps = visibleApps.filter { it.label.contains(search.trim(), true) }
     val pageApps = filteredApps.filter { (pageAssignments[it.packageName] ?: 0) == pagerState.currentPage }
     val wallpaper = if (dark) Brush.verticalGradient(listOf(Color(0xFF24365D), Color(0xFF111B32), Color(0xFF080B14)))
@@ -218,7 +220,17 @@ private fun NexosHome(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(itemsForPage, key = { it.packageName }) { app ->
-                                AppTile(app, true, 76.dp, 100.dp, { onLaunch(app.packageName) }, {})
+                                val itemIndex = itemsForPage.indexOfFirst { it.packageName == app.packageName }
+                            AppTile(app, true, 76.dp, 100.dp, { onLaunch(app.packageName) }, itemIndex, itemsForPage.size) { from, to ->
+                                val reordered = itemsForPage.toMutableList()
+                                if (from in reordered.indices && to in reordered.indices) {
+                                    val moved = reordered.removeAt(from)
+                                    reordered.add(to, moved)
+                                    val otherPackages = visibleApps.map { it.packageName }.filter { p -> itemsForPage.none { it.packageName == p } }
+                                    appOrder = (reordered.map { it.packageName } + otherPackages)
+                                    prefs.edit().putString("app_order", appOrder.joinToString("|")).apply()
+                                }
+                            }
                             }
                             if (page == 0) {
                                 items(folders, key = { "folder_" + it.id }) { folder ->
@@ -239,7 +251,7 @@ private fun NexosHome(
                     contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(filteredApps, key = { it.packageName }) { app ->
-                        AppTile(app, false, 76.dp, 100.dp, { onLaunch(app.packageName) }, {})
+                        AppTile(app, false, 76.dp, 100.dp, { onLaunch(app.packageName) }, 0, 1) { _, _ -> }
                     }
                 }
             }
@@ -445,7 +457,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit, dark: Bo
 @Composable
 private fun AppTile(
     app: LauncherApp, dragEnabled: Boolean, cellWidth: Dp, cellHeight: Dp,
-    onClick: () -> Unit, onMove: (Int, Int) -> Unit
+    onClick: () -> Unit, index: Int, itemCount: Int, onMove: (Int, Int) -> Unit
 ) {
     var dragOffset by remember(app.packageName) { mutableStateOf(Offset.Zero) }
     var dragging by remember(app.packageName) { mutableStateOf(false) }
@@ -459,7 +471,18 @@ private fun AppTile(
     }.pointerInput(dragEnabled, widthPx, heightPx) {
         if (dragEnabled) detectDragGesturesAfterLongPress(
             onDragStart = { dragging = true },
-            onDragEnd = { dragOffset = Offset.Zero; dragging = false },
+            onDragEnd = {
+                val colShift = (dragOffset.x / widthPx).roundToInt()
+                val rowShift = (dragOffset.y / heightPx).roundToInt()
+                val startRow = index / 4
+                val startCol = index % 4
+                val targetRow = (startRow + rowShift).coerceAtLeast(0)
+                val targetCol = (startCol + colShift).coerceIn(0, 3)
+                val target = (targetRow * 4 + targetCol).coerceIn(0, (itemCount - 1).coerceAtLeast(0))
+                if (target != index) onMove(index, target)
+                dragOffset = Offset.Zero
+                dragging = false
+            },
             onDragCancel = { dragOffset = Offset.Zero; dragging = false },
             onDrag = { change, amount -> change.consume(); dragOffset += amount }
         )
