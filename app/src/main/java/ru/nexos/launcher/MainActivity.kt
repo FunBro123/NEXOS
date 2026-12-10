@@ -152,6 +152,9 @@ private fun NexosHome(
     var dockEditor by remember { mutableStateOf(false) }
     var folderEditor by remember { mutableStateOf(false) }
     var folderOpen by remember { mutableStateOf<HomeFolder?>(null) }
+    var folderEdit by remember { mutableStateOf<HomeFolder?>(null) }
+    var editingFolderPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingFolderName by remember { mutableStateOf("") }
     var selectedForFolder by remember { mutableStateOf<Set<String>>(emptySet()) }
     var folderName by remember { mutableStateOf("Новая папка") }
     var showWidgets by remember { mutableStateOf(prefs.getBoolean("widgets", true)) }
@@ -235,8 +238,13 @@ private fun NexosHome(
                                 if (from in reordered.indices && to in reordered.indices) {
                                     val moved = reordered.removeAt(from)
                                     reordered.add(to, moved)
-                                    val otherPackages = visibleApps.map { it.packageName }.filter { p -> itemsForPage.none { it.packageName == p } }
-                                    appOrder = (reordered.map { it.packageName } + otherPackages)
+                                    val pagePackages = itemsForPage.map { it.packageName }.toSet()
+                                    val reorderedPage = reordered.map { it.packageName }
+                                    var pagePosition = 0
+                                    appOrder = visibleApps.map { app ->
+                                        if (app.packageName in pagePackages) reorderedPage[pagePosition++]
+                                        else app.packageName
+                                    }
                                     prefs.edit().putString("app_order", appOrder.joinToString("|")).apply()
                                 }
                             }
@@ -353,6 +361,61 @@ private fun NexosHome(
         )
     }
 
+
+    folderEdit?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { folderEdit = null },
+            title = { Text("Изменить папку") },
+            text = {
+                Column(Modifier.heightIn(max = 440.dp)) {
+                    OutlinedTextField(
+                        value = editingFolderName,
+                        onValueChange = { editingFolderName = it },
+                        label = { Text("Название") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Состав папки", Modifier.padding(top = 10.dp, bottom = 4.dp), fontWeight = FontWeight.SemiBold)
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        items(apps, key = { it.packageName }) { app ->
+                            val checked = app.packageName in editingFolderPackages
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    editingFolderPackages = if (checked) editingFolderPackages - app.packageName
+                                    else editingFolderPackages + app.packageName
+                                }.padding(vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Image(app.icon.asImageBitmap(), app.label, Modifier.size(28.dp))
+                                Text(app.label, Modifier.weight(1f).padding(start = 9.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Checkbox(checked, onCheckedChange = {
+                                    editingFolderPackages = if (it) editingFolderPackages + app.packageName
+                                    else editingFolderPackages - app.packageName
+                                })
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editingFolderName.isNotBlank() && editingFolderPackages.size >= 2,
+                    onClick = {
+                        folders = folders.map {
+                            if (it.id == folder.id) folder.copy(
+                                title = editingFolderName.trim(),
+                                packages = editingFolderPackages.toList()
+                            ) else it
+                        }
+                        saveFolders(prefs, folders)
+                        folderEdit = null
+                    }
+                ) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { folderEdit = null }) { Text("Отмена") } }
+        )
+    }
+
     if (dockEditor) {
         AlertDialog(
             onDismissRequest = { dockEditor = false },
@@ -426,11 +489,19 @@ private fun NexosHome(
                             Text(app.label, Modifier.padding(start = 12.dp))
                         }
                     }
-                    TextButton(onClick = {
-                        folders = folders.filterNot { it.id == folder.id }
-                        saveFolders(prefs, folders)
-                        folderOpen = null
-                    }) { Text("Удалить папку") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            editingFolderName = folder.title
+                            editingFolderPackages = folder.packages.toSet()
+                            folderOpen = null
+                            folderEdit = folder
+                        }) { Text("Изменить") }
+                        TextButton(onClick = {
+                            folders = folders.filterNot { it.id == folder.id }
+                            saveFolders(prefs, folders)
+                            folderOpen = null
+                        }) { Text("Удалить папку") }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { folderOpen = null }) { Text("Закрыть") } }
