@@ -1,6 +1,15 @@
 package ru.nexos.launcher
 
 import android.content.Intent
+androidx.compose.ui.viewinterop.AndroidView
+androidx.compose.foundation.lazy.LazyRow
+import androidx.activity.result.contract.ActivityResultContracts
+import android.view.ViewGroup
+import android.content.ComponentName
+import android.appwidget.AppWidgetProviderInfo
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetHost
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -57,7 +66,22 @@ private data class HomeFolder(val id: String, val title: String, val packages: L
 
 class MainActivity : ComponentActivity() {
     private val appsState = mutableStateOf<List<LauncherApp>>(emptyList())
+    private val widgetIdsState = mutableStateOf<List<Int>>(emptyList())
     private val prefs by lazy { getSharedPreferences("nexos_settings", MODE_PRIVATE) }
+    private val appWidgetHost by lazy { AppWidgetHost(this, 1024) }
+    private var pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    private val widgetPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val returnedId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId)
+            ?: pendingWidgetId
+        if (result.resultCode == RESULT_OK && returnedId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            val ids = (widgetIdsState.value + returnedId).distinct()
+            widgetIdsState.value = ids
+            prefs.edit().putStringSet("android_widget_ids", ids.map { it.toString() }.toSet()).apply()
+        } else if (pendingWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            appWidgetHost.deleteAppWidgetId(pendingWidgetId)
+        }
+        pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -139,6 +163,10 @@ private fun NexosTheme(content: @Composable () -> Unit) {
 private fun NexosHome(
     apps: List<LauncherApp>,
     prefs: android.content.SharedPreferences,
+    widgetHost: AppWidgetHost,
+    widgetIds: List<Int>,
+    onAddWidget: () -> Unit,
+    onRemoveWidget: (Int) -> Unit,
     onLaunch: (String) -> Unit,
     onSettings: (String) -> Unit
 ) {
@@ -202,10 +230,49 @@ private fun NexosHome(
                 ) { Text("☷", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 25.sp) }
             }
             if (showWidgets && search.isBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WidgetCard("КАЛЕНДАРЬ", now.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())), Modifier.weight(1f), dark)
-                    WidgetCard("ДЕНЬ НЕДЕЛИ", now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault()).replaceFirstChar { it.titlecase() }, Modifier.weight(1f), dark)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Виджеты", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground)
+                    TextButton(onClick = onAddWidget) { Text("＋ Добавить") }
+                }
+                if (widgetIds.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(end = 4.dp),
+                        modifier = Modifier.fillMaxWidth().height(170.dp)
+                    ) {
+                        items(widgetIds, key = { it }) { widgetId ->
+                            val provider = remember(widgetId) {
+                                AppWidgetManager.getInstance(androidx.compose.ui.platform.LocalContext.current)
+                                    .getAppWidgetInfo(widgetId)
+                            }
+                            if (provider != null) {
+                                Column(Modifier.width(270.dp).fillMaxHeight()) {
+                                    AndroidView(
+                                        factory = { context ->
+                                            widgetHost.createView(context, widgetId, provider).apply {
+                                                setAppWidget(widgetId, provider)
+                                                layoutParams = ViewGroup.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                    TextButton(onClick = { onRemoveWidget(widgetId) }, modifier = Modifier.align(Alignment.End)) {
+                                        Text("Убрать")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WidgetCard("КАЛЕНДАРЬ", now.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())), Modifier.weight(1f), dark)
+                        WidgetCard("ДЕНЬ НЕДЕЛИ", now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault()).replaceFirstChar { it.titlecase() }, Modifier.weight(1f), dark)
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
